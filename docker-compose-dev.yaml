@@ -28,3 +28,8 @@ services:
     ports:
       - "${WEBREADER_PORT:-3100}:3000"
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G

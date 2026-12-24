@@ -48,3 +48,7 @@ plans/
 # Local Node/build artifacts
 webreader/node_modules/
 webreader/test-results/
+/test-results/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
