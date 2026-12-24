@@ -4,6 +4,7 @@ const path = require('node:path');
 const { URL } = require('node:url');
 const crypto = require('node:crypto');
 const JSZip = require('jszip');
+const { cleanTitle, cleanTitles } = require('./titles');
 
 const PORT = Number.parseInt(process.env.WEBREADER_PORT || '3000', 10);
 const YACR_SERVER_URL = process.env.YACR_SERVER_URL || 'http://localhost:60000';
@@ -223,16 +224,24 @@ function readRequestBody(req) {
   });
 }
 
+// Only allow redirects that stay on this site.
+function safeNextPath(candidate) {
+  try {
+    const base = 'http://local.invalid';
+    const url = new URL(candidate || '/', base);
+    const target = url.pathname + url.search;
+    if (url.origin === base && !target.startsWith('//')) return target;
+  } catch {}
+  return '/';
+}
+
 async function handleLogin(req, res, url) {
   if (!BASIC_AUTH_ENABLED) {
     sendRedirect(res, '/');
     return true;
   }
 
-  const next = (() => {
-    const candidate = url.searchParams.get('next') || '/';
-    return candidate.startsWith('/') ? candidate : '/';
-  })();
+  const next = safeNextPath(url.searchParams.get('next'));
 
   if (req.method === 'GET') {
     sendHtml(res, 200, renderLoginPage({ next }));
@@ -257,10 +266,7 @@ async function handleLogin(req, res, url) {
   const form = new URLSearchParams(body);
   const username = form.get('username') || '';
   const password = form.get('password') || '';
-  const postNext = (() => {
-    const candidate = form.get('next') || '/';
-    return candidate.startsWith('/') ? candidate : '/';
-  })();
+  const postNext = safeNextPath(form.get('next'));
 
   if (timingSafeEqualString(username, BASIC_AUTH_USERNAME) && timingSafeEqualString(password, BASIC_AUTH_PASSWORD)) {
     setAuthCookie(res);
@@ -347,22 +353,22 @@ function renderComicReaderShell({ title, backUrl, pageLabel, toolbarShown, toolb
   const safeAreaTop = 'var(--safe-area-top, env(safe-area-inset-top, 0px))';
   const safeAreaBottom = 'var(--safe-area-bottom, env(safe-area-inset-bottom, 0px))';
   const mobilePwaTopOffset = 'var(--mobile-pwa-top-offset, 0px)';
-  const readerChromeHeight = toolbarShown ? '36px' : '32px';
+  const readerChromeHeight = toolbarShown ? 'var(--reader-toolbar-h)' : '32px';
   const viewerTopInset = `calc(${safeAreaTop} + ${mobilePwaTopOffset} + ${readerChromeHeight})`;
   const viewerBottomInset = `calc(16px + ${safeAreaBottom})`;
   return `
       <div style="display:flex;flex-direction:column;height:100vh;background:#000;overflow:hidden">
-        <div id="toolbar" style="position:fixed;top:calc(${safeAreaTop});left:0;right:0;height:${toolbarShown ? '36px' : '0'};opacity:${toolbarShown ? '1' : '0'};overflow:hidden;z-index:19;transition:height 160ms ease, opacity 200ms ease;background:var(--reader-toolbar-bg);border-bottom:${toolbarShown ? '1px solid var(--reader-toolbar-border)' : 'none'};display:flex;align-items:center;padding:${toolbarShown ? '0 8px' : '0'};gap:8px;font-size:12px;pointer-events:${toolbarShown ? 'auto' : 'none'};backdrop-filter:blur(12px);">
-          ${toolbarShown ? `<a href="${backUrl}" style="background:var(--reader-button-secondary-bg);color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;text-decoration:none;display:inline-block;flex-shrink:0;">← Back</a>` : ''}
+        <div id="toolbar" style="position:fixed;top:calc(${safeAreaTop});left:0;right:0;height:${toolbarShown ? 'var(--reader-toolbar-h)' : '0'};opacity:${toolbarShown ? '1' : '0'};overflow:hidden;z-index:19;transition:height 160ms ease, opacity 200ms ease;background:var(--reader-toolbar-bg);border-bottom:${toolbarShown ? '1px solid var(--reader-toolbar-border)' : 'none'};display:flex;align-items:center;padding:${toolbarShown ? '0 8px' : '0'};gap:8px;font-size:12px;pointer-events:${toolbarShown ? 'auto' : 'none'};backdrop-filter:blur(12px);">
+          ${toolbarShown ? `<a href="${backUrl}" class="rb rb-secondary toolbar-back" aria-label="Back to library"><svg class="ic" aria-hidden="true"><use href="#i-back"></use></svg><span>Back</span></a>` : ''}
           ${toolbarShown ? `<div class="toolbar-title" style="flex:1;min-width:40px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${title}</div>` : ''}
           ${toolbarShown ? `<input id="page-range" type="range" min="0" max="${Math.max(0, totalDisplayPages - 1)}" step="1" value="${page}" aria-label="Page progress">` : ''}
-          ${toolbarShown ? `<button data-action="prev" style="background:var(--reader-button-secondary-bg);color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">◀</button>` : ''}
+          ${toolbarShown ? `<button type="button" data-action="prev" class="rb rb-secondary"><svg class="ic" aria-hidden="true"><use href="#i-prev"></use></svg></button>` : ''}
           ${toolbarShown ? `<label class="page-label"><input id="page-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="Current page" value="${page === 0 ? 'Cover' : page}"><span id="page-total"> / ${totalDisplayPages}</span></label>` : ''}
-          ${toolbarShown ? `<button data-action="next" style="background:var(--reader-button-secondary-bg);color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">▶</button>` : ''}
-          ${toolbarShown ? `<button data-action="spread" style="background:var(--reader-button-bg);color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">${spread ? 'Spread' : 'Single'}</button>` : ''}
-          ${toolbarShown ? `<button data-action="fit" style="background:var(--reader-button-bg);color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">${zoom > 100 ? 'Fit Width' : 'Fit Screen'}</button>` : ''}
-          ${toolbarShown ? `<button data-action="menu" style="background:var(--reader-button-secondary-bg);color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">⋯</button>` : ''}
-          ${toolbarShown ? `<button data-action="pin" style="background:${toolbarPinned ? 'var(--reader-button-active-bg)' : 'var(--reader-button-secondary-bg)'};color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;min-width:28px;">${toolbarPinned ? '📌' : '📍'}</button>` : ''}
+          ${toolbarShown ? `<button type="button" data-action="next" class="rb rb-secondary"><svg class="ic" aria-hidden="true"><use href="#i-next"></use></svg></button>` : ''}
+          ${toolbarShown ? `<button type="button" data-action="spread" class="rb rb-primary">${spread ? 'Spread' : 'Single'}</button>` : ''}
+          ${toolbarShown ? `<button type="button" data-action="fit" class="rb rb-primary">${zoom > 100 ? 'Fit Width' : 'Fit Screen'}</button>` : ''}
+          ${toolbarShown ? `<button type="button" data-action="menu" class="rb rb-secondary"><svg class="ic" aria-hidden="true"><use href="#i-more"></use></svg></button>` : ''}
+          ${toolbarShown ? `<button type="button" data-action="pin" class="rb rb-${toolbarPinned ? 'active' : 'secondary'}"><svg class="ic" aria-hidden="true"><use href="#i-pin"></use></svg></button>` : ''}
         </div>
 
         <div id="viewer" style="position:relative;flex:1;overflow:${zoom > 100 ? 'auto' : 'hidden'};background:#000;display:flex;align-items:${zoom > 100 ? 'flex-start' : 'center'};justify-content:center;cursor:pointer;min-height:0;padding:${viewerTopInset} 0 ${viewerBottomInset};">
@@ -580,9 +586,17 @@ const WEB_THEME_OPTIONS = [
   ['aritim-dark', 'Aritim Dark'],
 ];
 
-function renderLibraryStats(stats) {
-  if (typeof stats.folders === 'number') return `${stats.folders} folders`;
-  return '';
+function countLabel(count, singular) {
+  return `${count} ${singular}${count === 1 ? '' : 's'}`;
+}
+
+function describeItems(items) {
+  const folders = items.filter((item) => item.type === 'folder').length;
+  const comics = items.filter((item) => item.type === 'comic').length;
+  const parts = [];
+  if (folders) parts.push(countLabel(folders, 'folder'));
+  if (comics) parts.push(countLabel(comics, 'comic'));
+  return parts.join(' · ') || 'Empty';
 }
 
 function renderThemePicker(theme) {
@@ -605,10 +619,10 @@ function renderSearchForm(selectedLibrary, searchQuery) {
   }
 
   const action = `/libraries/${encodeURIComponent(selectedLibrary.id)}/folders/${encodeURIComponent(ROOT_FOLDER_ID)}`;
-  return `<form class="search-form" action="${action}" method="get"><input class="search-input" type="search" name="q" value="${escapeHtml(searchQuery || '')}" placeholder="Search this library" aria-label="Search this library"><button class="search-button" type="submit">Search</button>${searchQuery ? `<a class="search-clear" href="${action}">Clear</a>` : ''}</form>`;
+  return `<form class="search-form" action="${action}" method="get"><input class="search-input" type="search" name="q" value="${escapeHtml(searchQuery || '')}" placeholder="Search ${escapeHtml(selectedLibrary.name)}" aria-label="Search this library"><button class="search-button" type="submit">Search</button>${searchQuery ? `<a class="search-clear" href="${action}">Clear</a>` : ''}</form>`;
 }
 
-function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, breadcrumbs, error, libraryStatsById = {}, theme = 'matrix', searchQuery = '', searchResults = false, escapeUrl = null }) {
+function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, breadcrumbs, error, librarySummaries = {}, heading = '', theme = 'matrix', searchQuery = '', searchResults = false, escapeUrl = null }) {
   const activeTheme = normalizeTheme(theme);
   const libraryLinks = libraries.map((library) => {
     const isActive = selectedLibrary && String(selectedLibrary.id) === String(library.id);
@@ -616,20 +630,22 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
   }).join('');
 
   const libraryCards = libraries.map((library) => {
-    const stats = libraryStatsById[String(library.id)] || null;
-    const statsText = stats ? renderLibraryStats(stats) : '';
-    const coverUrl = getCoverUrl({ ...library, type: 'folder' });
+    const summary = librarySummaries[String(library.id)] || null;
+    const covers = summary ? summary.covers : [];
     return `
       <a class="library-card" href="/libraries/${encodeURIComponent(library.id)}/folders/${encodeURIComponent(ROOT_FOLDER_ID)}">
-        <div class="library-card-media">${coverUrl ? `<img class="library-card-cover" src="${coverUrl}" alt="" loading="lazy">` : `<div class="library-card-cover library-card-placeholder" aria-hidden="true">${escapeHtml((library.name || 'Library').slice(0, 1).toUpperCase())}</div>`}</div>
+        <div class="library-card-media">${covers.length ? covers.map((url) => `<img src="${url}" alt="" loading="lazy">`).join('') : `<div class="library-card-placeholder" aria-hidden="true">${escapeHtml((library.name || 'Library').slice(0, 1).toUpperCase())}</div>`}</div>
         <div class="library-card-body">
           <div class="library-card-title">${escapeHtml(library.name || 'Unnamed library')}</div>
-          <div class="library-card-meta">${statsText || 'Open library root'}</div>
+          <div class="library-card-meta">${summary ? summary.label : ''}</div>
         </div>
       </a>`;
   }).join('');
 
-  const contentTiles = items.map((item) => {
+  const titles = cleanTitles(items.map((item) => item.folder_name || item.file_name || ''));
+  const contentTiles = items.map((item, index) => {
+    const fullName = escapeHtml(item.folder_name || item.file_name || '');
+    const { title: shortTitle, years } = titles[index];
     const coverUrl = getCoverUrl(item);
     const thumbnail = coverUrl
       ? `<img class="tile-cover" src="${coverUrl}" alt="" loading="lazy">`
@@ -640,8 +656,8 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
         <a class="content-tile folder-tile" href="/libraries/${encodeURIComponent(item.library_id)}/folders/${encodeURIComponent(item.id)}">
           <div class="tile-media">${thumbnail}</div>
           <div class="tile-body">
-            <div class="tile-title">${escapeHtml(item.folder_name || 'Unnamed folder')}</div>
-            <div class="tile-meta">${escapeHtml(String(item.num_children ?? 0))} items</div>
+            <div class="tile-title" title="${fullName}">${escapeHtml(shortTitle || 'Unnamed folder')}</div>
+            <div class="tile-meta">${[countLabel(Number(item.num_children) || 0, 'item'), years].filter(Boolean).join(' · ')}</div>
           </div>
         </a>`;
     }
@@ -652,11 +668,10 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
       <article class="content-tile comic-tile">
         <a class="tile-media" href="${readerLink}">${thumbnail}</a>
         <div class="tile-body">
-          <a class="tile-title" href="${readerLink}">${escapeHtml(item.title || item.file_name || 'Untitled comic')}</a>
-          <div class="tile-meta">${escapeHtml(item.file_name || '')}</div>
-          <div class="tile-actions">
-            <a class="action action-secondary" href="${downloadLink}">Download</a>
-            <a class="action" href="${readerLink}">Read</a>
+          <a class="tile-title" href="${readerLink}" title="${fullName}">${escapeHtml(item.title || shortTitle || 'Untitled comic')}</a>
+          <div class="tile-foot">
+            <div class="tile-meta">${[years, item.num_pages ? countLabel(item.num_pages, 'page') : ''].filter(Boolean).join(' · ')}</div>
+            <a class="tile-download" href="${downloadLink}" title="Download" aria-label="Download ${escapeHtml(item.title || shortTitle)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
           </div>
         </div>
       </article>`;
@@ -666,10 +681,10 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
     ? `<nav class="breadcrumbs">${breadcrumbs.map((crumb) => crumb.link ? `<a href="${crumb.link}">${escapeHtml(crumb.label)}</a>` : `<span>${escapeHtml(crumb.label)}</span>`).join(' <span class="sep">›</span> ')}</nav>`
     : '';
   const searchForm = renderSearchForm(selectedLibrary, searchQuery);
-  const selectedLibrarySectionLabel = searchResults ? `Search results${searchQuery ? ` for “${escapeHtml(searchQuery)}”` : ''}` : 'Library contents';
   const selectedLibraryHint = searchResults
-    ? (items.length > 0 ? `${items.length} matches across folders and comics.` : 'No matches found in this library.')
-    : 'Browse folders and comics in a responsive cover grid.';
+    ? (items.length > 0 ? describeItems(items) + ' found' : 'Nothing matched in this library.')
+    : describeItems(items);
+  const resultsLabel = searchResults ? `<div class="section-label">Search results for “${escapeHtml(searchQuery)}”</div>` : '';
 
   return `<!doctype html>
 <html lang="en">
@@ -683,9 +698,8 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
       a { color: inherit; text-decoration: none; }
       .shell { min-height: 100vh; display: grid; grid-template-columns: 280px 1fr; }
       .shell-sidebar { background: linear-gradient(180deg, var(--bg-panel), color-mix(in srgb, var(--bg-panel) 86%, var(--bg) 14%)); border-right: 1px solid var(--border); padding: 20px; }
-      .shell-main { padding: 24px; }
-      .brand { margin: 0 0 8px; font-size: 28px; line-height: 1.05; }
-      .brand-copy { margin: 0 0 20px; color: var(--text-dim); }
+      .shell-main { padding: 24px; min-width: 0; }
+      .brand { margin: 0 0 20px; font-size: 22px; line-height: 1.1; letter-spacing: -0.01em; }
       .theme-control { display:flex; flex-direction:column; gap:6px; margin-bottom:20px; color: var(--text-dim); font-size:13px; }
       .theme-control select { border:1px solid var(--border); background: var(--bg-card); color: var(--text); border-radius: 12px; padding: 10px 12px; }
       .logout-button { display:inline-flex; align-items:center; justify-content:center; border-radius: 12px; padding: 10px 14px; border:1px solid var(--border); background: var(--bg-card); color: var(--text); font-size:13px; font-weight:700; }
@@ -696,7 +710,7 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
       .library-nav a[aria-current="page"] { color: var(--text); background: var(--bg-card); border-color: var(--border); }
       .library-nav a:hover { background: var(--bg-card); color: var(--text); }
       .hero { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; margin-bottom:24px; }
-      .hero h2 { margin:0 0 6px; font-size: clamp(28px, 4vw, 44px); line-height:1; }
+      .hero h2 { margin:0 0 6px; font-size: clamp(24px, 3vw, 34px); line-height:1.1; letter-spacing: -0.02em; overflow-wrap: anywhere; }
       .hero p { margin:0; color: var(--text-dim); max-width: 720px; }
       .hero-copy { display:flex; flex-direction:column; gap:14px; max-width: 720px; }
       .hint { color: var(--text-dim); }
@@ -709,37 +723,60 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
       .search-button, .search-clear { display:inline-flex; align-items:center; justify-content:center; border-radius: 14px; padding: 12px 16px; border:1px solid var(--border); background: var(--accent); color: color-mix(in srgb, black 75%, white); font: inherit; font-weight:700; }
       .search-clear { background: var(--bg-card); color: var(--text); }
       .library-grid, .content-grid { display:grid; gap:18px; }
-      .library-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+      .library-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
       .content-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-      .library-card, .content-tile { background: var(--bg-card); border: 1px solid var(--border); border-radius: 22px; overflow:hidden; box-shadow: 0 18px 40px var(--shadow); transition: transform 140ms ease, background 140ms ease, border-color 140ms ease; }
+      .library-card, .content-tile { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; overflow:hidden; box-shadow: 0 8px 20px var(--shadow); transition: transform 140ms ease, background 140ms ease, border-color 140ms ease; }
       .library-card:hover, .content-tile:hover { transform: translateY(-2px); background: var(--bg-card-hover); }
-      .library-card-media { aspect-ratio: 16 / 10; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 28%, var(--bg-card)), var(--bg-card)); }
-      .library-card-cover, .tile-cover { width:100%; height:100%; display:block; object-fit:cover; }
+      .library-card-media { display:flex; gap:2px; aspect-ratio: 16 / 9; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 28%, var(--bg-card)), var(--bg-card)); }
+      .library-card-media img { flex:1 1 0; min-width:0; height:100%; object-fit:cover; object-position: top; }
+      .library-card-placeholder { width:100%; }
+      .tile-cover { width:100%; height:100%; display:block; object-fit:cover; }
       .library-card-placeholder, .tile-placeholder { display:flex; align-items:center; justify-content:center; color: var(--text); font-weight:700; font-size: clamp(24px, 4vw, 34px); }
-      .library-card-body, .tile-body { padding: 16px; }
-      .library-card-title, .tile-title { display:block; font-size:16px; font-weight:700; color: var(--text); }
-      .library-card-meta, .tile-meta { margin-top:6px; color: var(--text-dim); font-size:13px; }
-      .tile-media { display:block; aspect-ratio: 3 / 4; background: color-mix(in srgb, var(--bg-card) 84%, black); }
-      .tile-actions { display:flex; gap:8px; margin-top:14px; }
-      .action { display:inline-flex; align-items:center; justify-content:center; min-width:0; flex:1 1 auto; padding:10px 12px; border-radius: 12px; background: var(--accent); color: color-mix(in srgb, black 75%, white); font-size:13px; font-weight:700; }
-      .action-secondary { background: color-mix(in srgb, var(--bg-card-hover) 86%, var(--accent) 14%); color: var(--text); }
+      .library-card-body, .tile-body { padding: 12px 14px; }
+      .library-card-title, .tile-title { display:block; font-size:15px; font-weight:600; line-height:1.3; color: var(--text); }
+      .tile-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
+      .library-card-meta, .tile-meta { margin-top:4px; color: var(--text-dim); font-size:13px; }
+      .tile-media { display:block; aspect-ratio: 2 / 3; background: color-mix(in srgb, var(--bg-card) 84%, black); }
+      .tile-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:2px; min-height:32px; }
+      .tile-foot .tile-meta { margin:0; }
+      .tile-download { display:grid; place-items:center; width:32px; height:32px; margin-right:-6px; border-radius:8px; color: var(--text-dim); flex-shrink:0; }
+      .tile-download svg { width:18px; height:18px; }
+      .tile-download:hover { color: var(--text); background: var(--bg-card-hover); }
+      a:focus-visible, summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .row-title { margin: 0 0 14px; font-size: 20px; line-height:1.2; }
+      #continue-reading { margin-bottom: 32px; }
+      .continue-row { display:flex; gap:16px; overflow-x:auto; padding-bottom:8px; scroll-snap-type: x proximity; }
+      .continue-card { flex: 0 0 140px; scroll-snap-align: start; }
+      .continue-card .tile-media { border-radius: 10px 10px 0 0; overflow:hidden; }
+      .continue-card .tile-title { margin-top:8px; font-size:14px; }
+      .continue-progress { height:4px; background: var(--border); }
+      .continue-progress span { display:block; height:100%; background: var(--accent); }
       .section-label { margin: 0 0 14px; color: var(--text-dim); font-size:12px; text-transform: uppercase; letter-spacing: 0.08em; }
       .mobile-topbar { display:none; }
       @media (max-width: 900px) {
         .shell { grid-template-columns: 1fr; }
         .shell-sidebar { display:none; }
         .shell-main { padding: calc(18px + var(--safe-area-top) + var(--mobile-pwa-top-offset)) 18px calc(18px + var(--safe-area-bottom)); }
-        .mobile-topbar { display:flex; flex-direction:column; gap:14px; margin-bottom:18px; }
-        .mobile-topbar .theme-control { margin:0; }
-        .mobile-topbar .logout-button { width: fit-content; }
+        .mobile-topbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
+        .mobile-topbar .brand { margin:0; }
+        .mobile-menu { position:relative; }
+        .mobile-menu summary { display:grid; place-items:center; width:44px; height:44px; margin:-6px -10px -6px 0; border-radius:12px; cursor:pointer; list-style:none; }
+        .mobile-menu summary::-webkit-details-marker { display:none; }
+        .mobile-menu summary svg { width:24px; height:24px; }
+        .mobile-menu-panel { position:absolute; right:0; top:48px; z-index:10; width:min(280px, calc(100vw - 36px)); padding:16px; border-radius:16px; background: var(--bg-panel); border:1px solid var(--border); box-shadow: 0 18px 40px rgba(0,0,0,0.5); }
+        .mobile-menu-panel .library-nav { margin-bottom:16px; }
+        .mobile-menu-panel .theme-control { margin:0; }
+        .mobile-menu-panel .logout-button { margin-top:12px; width:100%; }
       }
       @media (max-width: 640px) {
-        .library-grid { grid-template-columns: 1fr; }
-        .content-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-        .hero { flex-direction:column; }
-        .search-form { flex-wrap:wrap; }
-        .search-button, .search-clear { flex:1 1 140px; }
-        .tile-actions { flex-direction:column; }
+        .library-grid, .content-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .hero { margin-bottom:18px; }
+        .hero, .hero-copy { width:100%; }
+        .search-input { font-size:16px; }
+        .breadcrumbs { margin-bottom:12px; font-size:14px; }
+        .library-card-media { aspect-ratio: 4 / 3; }
+        .library-card-media img:nth-child(n+3) { display:none; }
+        .continue-card { flex-basis: 116px; }
       }
     </style>
   </head>
@@ -768,8 +805,7 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
     </script>` : ''}
     <main class="shell">
       <aside class="shell-sidebar">
-        <h1 class="brand">YACReaderWeb</h1>
-        <p class="brand-copy">Library-first web shell for browsing comics, folders, and reader sessions.</p>
+        <h1 class="brand"><a href="/">YACReaderWeb</a></h1>
         ${renderThemePicker(activeTheme)}
         ${renderLogoutButton()}
         <div class="library-nav-title">Libraries</div>
@@ -777,13 +813,55 @@ function pageTemplate({ libraries, selectedLibrary, items, currentFolderId, brea
       </aside>
       <section class="shell-main">
         <div class="mobile-topbar">
-          <h1 class="brand">YACReaderWeb</h1>
-          ${renderThemePicker(activeTheme)}
-          ${renderLogoutButton()}
+          <h1 class="brand"><a href="/">YACReaderWeb</a></h1>
+          <details class="mobile-menu">
+            <summary aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></summary>
+            <div class="mobile-menu-panel">
+              <div class="library-nav-title">Libraries</div>
+              <ul class="library-nav">${libraryLinks}</ul>
+              ${renderThemePicker(activeTheme)}
+              ${renderLogoutButton()}
+            </div>
+          </details>
         </div>
-        ${selectedLibrary ? `${breadcrumbHtml}<div class="hero"><div class="hero-copy"><div><h2>${escapeHtml(selectedLibrary.name)}</h2><p>${escapeHtml(selectedLibraryHint)}</p></div>${searchForm}</div></div><div class="section-label">${selectedLibrarySectionLabel}</div>${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}<div class="content-grid">${contentTiles || `<div class="hint">${searchResults ? 'No matches found' : 'No items in this folder'}</div>`}</div>` : `<div class="hero"><div><h2>Your libraries</h2><p>Pick a library to start browsing. Fast stats below are shallow counts from each library root.</p></div></div>${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}<div class="section-label">Available libraries</div><div class="library-grid">${libraryCards || '<div class="hint">No libraries found</div>'}</div>`}
+        ${selectedLibrary ? `${breadcrumbHtml}<div class="hero"><div class="hero-copy"><div><h2>${escapeHtml(heading || selectedLibrary.name)}</h2><p>${escapeHtml(selectedLibraryHint)}</p></div>${searchForm}</div></div>${resultsLabel}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}<div class="content-grid">${contentTiles || `<div class="hint">${searchResults ? 'No matches found' : 'This folder is empty'}</div>`}</div>` : `${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}<section id="continue-reading" hidden><h2 class="row-title">Continue reading</h2><div class="continue-row"></div></section><h2 class="row-title">Your libraries</h2><div class="library-grid">${libraryCards || '<div class="hint">No libraries found</div>'}</div>`}
       </section>
     </main>
+    ${selectedLibrary ? '' : `<script>
+      // Reading progress lives in this browser, so the row is built here.
+      (function(){
+        try {
+          var recent = JSON.parse(localStorage.getItem('yacreaderweb_recent') || '[]');
+          if (!Array.isArray(recent) || !recent.length) return;
+          var section = document.getElementById('continue-reading');
+          var row = section.querySelector('.continue-row');
+          function add(parent, tag, className, text) {
+            var el = document.createElement(tag);
+            el.className = className;
+            if (text) el.textContent = text;
+            parent.appendChild(el);
+            return el;
+          }
+          recent.forEach(function(item){
+            var lib = encodeURIComponent(item.libraryId);
+            var card = add(row, 'a', 'continue-card');
+            card.href = '/libraries/' + lib + '/comics/' + encodeURIComponent(item.comicId);
+            card.title = item.title || '';
+            var media = add(card, 'div', 'tile-media');
+            if (item.coverHash) {
+              var img = add(media, 'img', 'tile-cover');
+              img.alt = '';
+              img.src = '/covers/' + lib + '/' + encodeURIComponent(item.coverHash) + '.jpg';
+            }
+            var track = add(card, 'div', 'continue-progress');
+            add(track, 'span', '').style.width = Math.max(3, Math.min(100, Math.round((item.page + 1) / item.total * 100))) + '%';
+            add(card, 'div', 'tile-title', item.title || 'Comic');
+            add(card, 'div', 'tile-meta', 'Page ' + item.page + ' of ' + (item.total - 1));
+          });
+          section.hidden = false;
+        } catch (error) {}
+      })();
+    </script>`}
   </body>
 </html>`;
 }
@@ -805,19 +883,20 @@ async function renderHome(req, res, selectedLibraryId = null, currentFolderId = 
 
   try {
     const libraries = await fetchJson('/v2/libraries', requestId);
-    const libraryStatsEntries = await Promise.all(libraries.map(async (library) => {
+    // Covers and counts are only shown on the home page.
+    const summaryEntries = selectedLibraryId ? [] : await Promise.all(libraries.map(async (library) => {
       try {
         const rootItems = await fetchJson(`/v2/library/${encodeURIComponent(library.id)}/folder/${encodeURIComponent(ROOT_FOLDER_ID)}/content`, requestId);
         return [String(library.id), {
-          items: rootItems.length,
-          folders: rootItems.filter((item) => item.type === 'folder').length,
-          comics: rootItems.filter((item) => item.type === 'comic').length,
+          label: describeItems(rootItems),
+          covers: rootItems.map(getCoverUrl).filter(Boolean).slice(0, 3),
         }];
       } catch {
         return [String(library.id), null];
       }
     }));
-    const libraryStatsById = Object.fromEntries(libraryStatsEntries);
+    const librarySummaries = Object.fromEntries(summaryEntries);
+    let heading = '';
     let selectedLibrary = null;
     let items = [];
     let breadcrumbs = [];
@@ -838,7 +917,7 @@ async function renderHome(req, res, selectedLibraryId = null, currentFolderId = 
           items = await fetchJson(`/v2/library/${encodeURIComponent(selectedLibrary.id)}/folder/${encodeURIComponent(currentFolderId)}/content`, requestId);
         }
 
-        breadcrumbs = [{ label: 'Root', link: '/' }];
+        breadcrumbs = [{ label: 'Home', link: '/' }];
 
         if (currentFolderId === ROOT_FOLDER_ID) {
           breadcrumbs.push({ label: selectedLibrary.name, link: null });
@@ -849,7 +928,13 @@ async function renderHome(req, res, selectedLibraryId = null, currentFolderId = 
         if (searchQuery) {
           breadcrumbs.push({ label: 'Search', link: null });
         } else if (currentFolderId && currentFolderId !== ROOT_FOLDER_ID) {
-          breadcrumbs.push({ label: 'Folder', link: null });
+          try {
+            const folder = await fetchJson(`/v2/library/${encodeURIComponent(selectedLibrary.id)}/folder/${encodeURIComponent(currentFolderId)}/metadata`, requestId);
+            heading = cleanTitle(folder.folder_name).title;
+          } catch {
+            // Older servers have no folder metadata; fall back to the library name.
+          }
+          breadcrumbs.push({ label: heading || 'Folder', link: null });
         }
 
         escapeUrl = currentFolderId && currentFolderId !== ROOT_FOLDER_ID
@@ -864,7 +949,8 @@ async function renderHome(req, res, selectedLibraryId = null, currentFolderId = 
       items,
       currentFolderId,
       breadcrumbs,
-      libraryStatsById,
+      librarySummaries,
+      heading,
       searchQuery,
       searchResults: Boolean(searchQuery),
       escapeUrl,
@@ -877,7 +963,7 @@ async function renderHome(req, res, selectedLibraryId = null, currentFolderId = 
       items: [],
       currentFolderId,
       breadcrumbs: [],
-      libraryStatsById: {},
+      librarySummaries: {},
       searchQuery,
       searchResults: Boolean(searchQuery),
       escapeUrl: null,
@@ -958,7 +1044,8 @@ async function renderComicReader(req, res, libraryId, comicId) {
     const safePage = Math.max(0, Math.min(requestedPage, totalDisplayPages - 1));
     const coverHash = comicInfo.hash || '';
     const toolbarStorageKey = `webreader_toolbar_pinned_${libraryId}_${comicId}`;
-    const title = escapeHtml(comicInfo.title || comicInfo.file_name || 'Comic');
+    const displayTitle = comicInfo.title || cleanTitle(comicInfo.file_name).title || 'Comic';
+    const title = escapeHtml(displayTitle);
     const pageLabel = `${safePage === 0 ? 'Cover' : `Page ${safePage}`} / ${totalDisplayPages}`;
     const defaultTheme = 'matrix';
     const parentFolderId = comicInfo.parent_id ? String(comicInfo.parent_id) : ROOT_FOLDER_ID;
@@ -985,7 +1072,19 @@ async function renderComicReader(req, res, libraryId, comicId) {
       border-top-color: rgba(255, 255, 255, 1);
       border-right-color: rgba(255, 255, 255, 0.92);
       box-shadow: 0 12px 36px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08);
-      animation: spin 1s linear infinite;
+      animation: spin 1s linear infinite, loading-ring-in 150ms ease 200ms both;
+    }
+    .loading-ring { position: relative; }
+    .loading-ring::before {
+      content: '';
+      position: absolute;
+      inset: -30vmax;
+      z-index: -1;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, color-mix(in srgb, var(--reader-toolbar-bg) 36%, transparent), transparent);
+    }
+    @keyframes loading-ring-in {
+      from { opacity: 0; }
     }
     @keyframes spin {
       to { transform: rotate(360deg); }
@@ -1006,18 +1105,78 @@ async function renderComicReader(req, res, libraryId, comicId) {
       from { transform: none; opacity: 1; }
       to { transform: translateX(14%); opacity: 0; }
     }
+    @keyframes page-exit-fade {
+      from { opacity: 1; }
+      to { opacity: 0; }
+    }
+    .page-exit-fade { animation: page-exit-fade 250ms ease both; }
     .page-enter-next { animation: page-enter-next 500ms ease both; }
     .page-enter-prev { animation: page-enter-prev 500ms ease both; }
     .page-exit-next { animation: page-exit-next 500ms ease both; }
     .page-exit-prev { animation: page-exit-prev 500ms ease both; }
     @media (prefers-reduced-motion: reduce) {
-      .page-enter-next, .page-enter-prev, .page-exit-next, .page-exit-prev { animation: none; }
+      .page-enter-next, .page-enter-prev, .page-exit-next, .page-exit-prev, .page-exit-fade { animation: none; }
     }
+    :root { --reader-toolbar-h: 36px; }
+    .ic { width: 16px; height: 16px; display: block; flex-shrink: 0; }
+    .rb {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      flex-shrink: 0;
+      min-width: 28px;
+      height: 26px;
+      padding: 0 8px;
+      border: none;
+      border-radius: 6px;
+      color: var(--reader-button-text);
+      font: 500 12px system-ui, sans-serif;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .rb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .rb-primary { background: var(--reader-button-bg); }
+    .rb-secondary { background: var(--reader-button-secondary-bg); }
+    .rb-active { background: var(--reader-button-active-bg); }
+    #load-error {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 21;
+      width: max-content;
+      max-width: calc(100vw - 32px);
+      padding: 20px 24px;
+      border-radius: 14px;
+      background: var(--bg-panel);
+      border: 1px solid var(--reader-toolbar-border);
+      box-shadow: 0 12px 30px rgba(0,0,0,0.5);
+      text-align: center;
+    }
+    #load-error p, .v-error p { margin: 0 0 14px; }
+    #load-error .rb, .v-error .rb { height: 36px; padding: 0 16px; font-size: 14px; }
+    .v-error { padding: 48px 16px; text-align: center; }
     #toolbar #page-range {
       flex: 1.4;
       min-width: 80px;
       height: 16px;
       accent-color: var(--reader-range-accent);
+    }
+    @media (max-width: 640px) {
+      :root { --reader-toolbar-h: 48px; }
+      #toolbar { gap: 6px !important; }
+      #toolbar .toolbar-title, #toolbar .toolbar-back span,
+      #toolbar [data-action="spread"], #toolbar [data-action="fit"] { display: none !important; }
+      #toolbar .rb { min-width: 36px; height: 36px; padding: 0; }
+      #toolbar .ic { width: 20px; height: 20px; }
+      #toolbar #page-range { flex: 1 1 0; min-width: 40px; }
+      #toolbar .page-label { min-width: 0; }
+      #reader-menu button { min-height: 44px; font-size: 14px; }
+    }
+    @media (max-width: 359px) {
+      #toolbar { justify-content: space-between; }
+      #toolbar #page-range { display: none; }
     }
     .page-label {
       display: inline-flex;
@@ -1061,7 +1220,7 @@ async function renderComicReader(req, res, libraryId, comicId) {
     }
     #reader-menu {
       position: fixed;
-      top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + var(--mobile-pwa-top-offset, 0px) + 40px);
+      top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + var(--mobile-pwa-top-offset, 0px) + var(--reader-toolbar-h) + 4px);
       right: 8px;
       z-index: 30;
       min-width: 228px;
@@ -1116,6 +1275,13 @@ async function renderComicReader(req, res, libraryId, comicId) {
   </style>
 </head>
 <body class="theme-${defaultTheme}">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 7 4 4v3H6v-3l4-4-1-7Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
   <div id="app">${renderComicReaderShell({
     title,
     backUrl: `/libraries/${encodeURIComponent(libraryId)}/folders/1`,
@@ -1157,7 +1323,8 @@ async function renderComicReader(req, res, libraryId, comicId) {
       totalContentPages,
       totalDisplayPages,
       coverHash,
-      title: comicInfo.title || comicInfo.file_name || 'Comic',
+      titleHtml: title,
+      displayTitle,
       backUrl: `/libraries/${encodeURIComponent(libraryId)}/folders/1`,
       escapeUrl,
       toolbarKey: toolbarStorageKey,
@@ -1180,7 +1347,7 @@ async function renderComicReader(req, res, libraryId, comicId) {
       hasExplicitAnim,
       hasExplicitRtl,
       hasExplicitMode,
-    })};
+    }).replaceAll('<', '\\u003c')};
   </script>
   <script src="/comic-reader.js"></script>
 </body>

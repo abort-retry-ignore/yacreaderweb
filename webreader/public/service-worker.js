@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yacreaderweb-shell-v1.8.4';
+const CACHE_NAME = 'yacreaderweb-shell-v1.9.0';
 const STATIC_ASSETS = [
   '/manifest.webmanifest',
   '/service-worker.js',

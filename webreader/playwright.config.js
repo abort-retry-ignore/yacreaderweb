@@ -29,5 +29,13 @@ module.exports = defineConfig({
       stdout: 'pipe',
       stderr: 'pipe',
     },
+    {
+      // Same app with login switched on, for the login tests.
+      command: 'WEBREADER_PORT=3210 YACR_SERVER_URL=http://127.0.0.1:6100 WEBREADER_BASIC_AUTH_USERNAME=reader WEBREADER_BASIC_AUTH_PASSWORD=test-only node src/server.js',
+      port: 3210,
+      reuseExistingServer: false,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
   ],
 });

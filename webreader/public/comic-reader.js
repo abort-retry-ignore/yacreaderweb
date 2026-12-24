@@ -4,6 +4,7 @@
   const DEBUG = COMIC.debug === true;
   const PREFS_KEY = 'yacreaderweb_reader_prefs';
   const FLIP_MS = 500;
+  const RECENT_KEY = 'yacreaderweb_recent';
 
   function debugLog(...args) {
     if (DEBUG) console.log(...args);
@@ -76,6 +77,8 @@
   let zoomTimer = null;
   let flipTimer = null;
   let flipAnim = null;
+  let loadSeq = 0;
+  let zoomTouchTimer = null;
   let verticalObserver = null;
   let verticalScrollRaf = 0;
   let lastPageTurnAt = 0;
@@ -117,7 +120,7 @@
   function syncToolbarChrome() {
     if (!toolbarRef) return;
     const visible = state.toolbarPinned || state.toolbarVisible;
-    toolbarRef.style.height = visible ? '36px' : '0';
+    toolbarRef.style.height = visible ? 'var(--reader-toolbar-h)' : '0';
     toolbarRef.style.opacity = visible ? '1' : '0';
     toolbarRef.style.padding = visible ? '0 8px' : '0';
     toolbarRef.style.borderBottom = visible ? '1px solid var(--reader-toolbar-border)' : 'none';
@@ -141,7 +144,8 @@
 
   function syncZoomControlsOpacity() {
     if (!zoomControlsRef) return;
-    zoomControlsRef.style.opacity = state.zoomDimmed ? '0.36' : '0.8';
+    zoomControlsRef.style.opacity = state.zoomDimmed ? '0' : '0.8';
+    zoomControlsRef.style.visibility = state.zoomDimmed ? 'hidden' : 'visible';
   }
 
   function syncSideArrowOpacity() {
@@ -163,7 +167,6 @@
     } else {
       pageOverlayRef.textContent = state.showPageOverlay ? state.pageOverlay : '';
     }
-    pageOverlayRef.style.background = state.isLoadingPage ? 'radial-gradient(circle, color-mix(in srgb, var(--reader-toolbar-bg) 36%, transparent) 0%, rgba(0,0,0,0) 58%)' : 'transparent';
     pageOverlayRef.style.opacity = state.pageOverlayVisible ? '1' : '0';
   }
 
@@ -240,10 +243,12 @@
 
       const img = new Image();
       let retried = false;
+      const startedAt = Date.now();
 
       img.onload = () => resolve(img);
       img.onerror = () => {
-        if (retried) {
+        // The server already retries slow pages; only retry quick failures here.
+        if (retried || Date.now() - startedAt > 5000) {
           reject(new Error('Failed to load ' + src));
           return;
         }
@@ -287,6 +292,29 @@
         mode: state.mode,
       }));
     } catch {}
+    saveRecent();
+  }
+
+  // Feeds the "Continue reading" row on the home page (this browser only).
+  function saveRecent() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+      const recent = (Array.isArray(saved) ? saved : []).filter((item) => (
+        !(String(item.libraryId) === String(COMIC.libraryId) && String(item.comicId) === String(COMIC.comicId))
+      ));
+      const finished = state.page + pageStep() >= COMIC.totalDisplayPages;
+      if (state.page > 0 && !finished) {
+        recent.unshift({
+          libraryId: COMIC.libraryId,
+          comicId: COMIC.comicId,
+          title: COMIC.displayTitle,
+          coverHash: COMIC.coverHash,
+          page: state.page,
+          total: COMIC.totalDisplayPages,
+        });
+      }
+      localStorage.setItem(RECENT_KEY, JSON.stringify(recent.slice(0, 12)));
+    } catch {}
   }
 
   function computeImgStyle(nw, nh) {
@@ -329,6 +357,19 @@
     flipAnim = { html: stage.innerHTML, dir: dir || 1 };
   }
 
+  // Pin the outgoing copy exactly where the reader last saw the page, so zoomed
+  // and scrolled pages do not jump when the flip starts.
+  function measureFlip() {
+    const stage = document.getElementById('page-stage');
+    if (!flipAnim || !stage || !viewerRef) return;
+    flipAnim.box = {
+      left: stage.offsetLeft - viewerRef.scrollLeft,
+      top: stage.offsetTop - viewerRef.scrollTop,
+      width: stage.offsetWidth,
+      height: stage.offsetHeight,
+    };
+  }
+
   function clearFlipAnim() {
     clearTimeout(flipTimer);
     flipAnim = null;
@@ -336,7 +377,9 @@
     if (outgoing) outgoing.remove();
   }
 
-  function completePageLoad(page, applyLoadedState) {
+  function completePageLoad(page, seq, applyLoadedState) {
+    if (seq !== loadSeq) return;
+    measureFlip();
     applyLoadedState();
     state.isLoadingPage = false;
     if (state.showPageOverlay && state.mode !== 'vertical') {
@@ -347,7 +390,7 @@
       state.pageOverlayVisible = false;
     }
     firstPagePaint = false;
-    render();
+    render({ newPage: true });
     clearTimeout(overlayTimer);
     if (state.showPageOverlay && state.pageOverlayVisible) {
       overlayTimer = setTimeout(() => {
@@ -364,7 +407,18 @@
     }
   }
 
+  function failPageLoad(seq) {
+    if (seq !== loadSeq) return;
+    clearFlipAnim();
+    state.isLoadingPage = false;
+    state.pageOverlayVisible = false;
+    state.loadFailed = true;
+    render();
+  }
+
   function showPage(page, opts = {}) {
+    const seq = ++loadSeq;
+    state.loadFailed = false;
     lastPageTurnAt = Date.now();
     pointerRevealAnchor = lastPointerPosition;
     if (!state.toolbarPinned) {
@@ -387,7 +441,6 @@
     state.pageOverlay = '';
     state.pageOverlayVisible = true;
     state.isLoadingPage = true;
-    state.zoomDimmed = false;
 
     clearTimeout(overlayTimer);
     scheduleZoomFade(1000);
@@ -397,29 +450,30 @@
       const label = pages.length === 2 ? pages[0] + '-' + pages[1] : pageLabelFor(pages[0]);
       state.pageLabel = label + ' / ' + COMIC.totalDisplayPages;
       Promise.all(pages.map((p) => loadImage(pageUrl(p)))).then((imgs) => {
-        completePageLoad(page, () => {
+        completePageLoad(page, seq, () => {
           state.spreadSrcs = imgs.map((i) => i.src);
           state.spreadNaturalSizes = imgs.map((i) => ({ w: i.naturalWidth, h: i.naturalHeight }));
         });
         prefetchImage(pageUrl(Math.min(page + pageStep(), COMIC.totalDisplayPages - 1)));
-      }).catch(() => {});
+      }).catch(() => failPageLoad(seq));
     } else {
       const src = pageUrl(page);
       state.pageLabel = pageLabelFor(page) + ' / ' + COMIC.totalDisplayPages;
       loadImage(src).then((img) => {
-        completePageLoad(page, () => {
+        completePageLoad(page, seq, () => {
           state.imgSrc = img.src;
           state.imgNaturalSize = { w: img.naturalWidth, h: img.naturalHeight };
           state.spreadSrcs = ['', ''];
         });
         prefetchImage(pageUrl(Math.min(page + pageStep(), COMIC.totalDisplayPages - 1)));
-      }).catch(() => {});
+      }).catch(() => failPageLoad(seq));
     }
 
-    if (viewerRef) viewerRef.scrollTop = 0;
     persist();
     pushUrl(true);
-    render();
+    // The current page stays put while the next one loads; the render in
+    // completePageLoad then starts the new page at the top.
+    render({ keepStage: true });
   }
 
   function goToPage(page, opts = {}) {
@@ -486,6 +540,7 @@
     persist();
     pushUrl(true);
     if (state.mode === 'vertical') {
+      loadSeq += 1;
       clearFlipAnim();
       state.isLoadingPage = true;
       state.pageOverlayVisible = true;
@@ -554,10 +609,21 @@
   function setZoom(next) {
     const clamped = Math.max(100, Math.min(next, 300));
     if (clamped === state.zoom) return;
+    // Keep the same part of the page in view: centred across, anchored at the top.
+    const before = viewerRef && state.mode !== 'vertical'
+      ? {
+          x: (viewerRef.scrollLeft + viewerRef.clientWidth / 2) / viewerRef.scrollWidth,
+          y: viewerRef.scrollTop / viewerRef.scrollHeight,
+        }
+      : null;
     state.zoom = clamped;
     persist();
     pushUrl(true);
     render();
+    if (before) {
+      viewerRef.scrollLeft = before.x * viewerRef.scrollWidth - viewerRef.clientWidth / 2;
+      viewerRef.scrollTop = before.y * viewerRef.scrollHeight;
+    }
   }
 
   function commitPageInput() {
@@ -687,6 +753,19 @@
       }
     }).catch(() => {
       state.verticalLoading[page] = false;
+      if (page === state.page && state.isLoadingPage) {
+        state.isLoadingPage = false;
+        state.pageOverlayVisible = false;
+        syncPageOverlay();
+      }
+      const slot = viewerRef && viewerRef.querySelector('.v-page[data-page="' + page + '"]');
+      if (!slot) return;
+      slot.innerHTML = '<div class="v-error"><p>This page didn’t load.</p><button type="button" class="rb rb-primary">Try again</button></div>';
+      slot.querySelector('button').onclick = (e) => {
+        e.stopPropagation();
+        slot.innerHTML = '';
+        loadVerticalPage(page);
+      };
     });
   }
 
@@ -774,6 +853,9 @@
         <button type="button" data-pref="rtl" role="menuitem">
           <span>Right to left</span><span>${state.rtl ? 'On' : 'Off'}</span>
         </button>
+        <button type="button" data-pref="fit" role="menuitem">
+          <span>Zoom</span><span>${state.zoom > 100 ? state.zoom + '% · reset' : 'Fit to screen'}</span>
+        </button>
         <div class="menu-label">Reading mode</div>
         <div class="menu-modes">
           <button type="button" data-mode="single" class="${activeMode === 'single' ? 'is-active' : ''}">Single</button>
@@ -791,23 +873,38 @@
     const srcs = showSpread && state.rtl ? state.spreadSrcs.slice().reverse() : state.spreadSrcs;
     const sizes = showSpread && state.rtl ? state.spreadNaturalSizes.slice().reverse() : state.spreadNaturalSizes;
     const visualDir = flipAnim && !state.isLoadingPage ? (state.rtl ? -flipAnim.dir : flipAnim.dir) : 0;
-    const enterClass = visualDir > 0 ? 'page-enter-next' : visualDir < 0 ? 'page-enter-prev' : '';
+    // Sliding a zoomed page is jarring and briefly adds scrollbars, so when
+    // zoomed the old page just fades out over the new one.
+    const zoomed = state.zoom > 100;
+    const enterClass = zoomed || !visualDir ? '' : visualDir > 0 ? 'page-enter-next' : 'page-enter-prev';
+    const exitClass = zoomed ? 'page-exit-fade' : visualDir > 0 ? 'page-exit-next' : 'page-exit-prev';
+    const box = flipAnim && flipAnim.box;
+    const boxStyle = box
+      ? `left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;`
+      : 'inset:0;';
 
     const inner = showSpread
       ? `<div style="display:flex;gap:8px;align-items:center;">
-          ${srcs[0] ? `<img src="${srcs[0]}" style="${cssText(computeImgStyle(sizes[0].w, sizes[0].h))}" draggable="false">` : ''}
-          ${srcs[1] ? `<img src="${srcs[1]}" style="${cssText(computeImgStyle(sizes[1].w, sizes[1].h))}" draggable="false">` : ''}
+          ${srcs[0] ? `<img src="${srcs[0]}" style="${cssText(computeImgStyle(sizes[0].w, sizes[0].h))}" decoding="sync" draggable="false">` : ''}
+          ${srcs[1] ? `<img src="${srcs[1]}" style="${cssText(computeImgStyle(sizes[1].w, sizes[1].h))}" decoding="sync" draggable="false">` : ''}
         </div>`
-      : (state.imgSrc ? `<img src="${state.imgSrc}" style="${cssText({ ...imgStyle, boxShadow: '0 10px 40px rgba(0,0,0,0.7)', display: 'block' })}" draggable="false">` : '');
+      : (state.imgSrc ? `<img src="${state.imgSrc}" style="${cssText({ ...imgStyle, boxShadow: '0 10px 40px rgba(0,0,0,0.7)', display: 'block' })}" decoding="sync" draggable="false">` : '');
 
     const outgoing = flipAnim && !state.isLoadingPage
-      ? `<div id="page-outgoing" class="${visualDir > 0 ? 'page-exit-next' : 'page-exit-prev'}" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;pointer-events:none;">${flipAnim.html}</div>`
+      ? `<div id="page-outgoing" class="${exitClass}" style="position:absolute;inset:0;overflow:hidden;z-index:2;pointer-events:none;"><div style="position:absolute;${boxStyle}box-sizing:border-box;padding:0 16px;display:flex;align-items:center;justify-content:center;">${flipAnim.html}</div></div>`
       : '';
 
-    return `<div id="page-stage" class="${enterClass}" style="position:relative;z-index:1;display:flex;align-items:center;justify-content:center;min-width:${state.zoom > 100 ? 'max-content' : '100%'};min-height:${state.zoom > 100 ? 'max-content' : '100%'};padding:0 16px;">${inner}</div>${outgoing}`;
+    return `<div id="page-stage" class="${enterClass}" style="position:relative;z-index:1;margin:0 auto;display:flex;align-items:center;justify-content:center;min-width:${state.zoom > 100 ? 'max-content' : '100%'};min-height:${state.zoom > 100 ? 'max-content' : '100%'};padding:0 16px;">${inner}</div>${outgoing}`;
   }
 
-  function render() {
+  function render({ keepStage = false, newPage = false } = {}) {
+    // Redraws keep the scroll position; only a newly loaded page starts at the
+    // top. keepStage also reuses the DOM node to avoid an image repaint.
+    const holdScroll = !newPage && state.mode !== 'vertical' && viewerRef
+      ? { top: viewerRef.scrollTop, left: viewerRef.scrollLeft }
+      : null;
+    const currentStage = document.getElementById('page-stage');
+    const heldStage = keepStage && currentStage && currentStage.querySelector('img') ? currentStage : null;
     const toolbarShown = state.toolbarPinned || state.toolbarVisible;
     const toolbarToggleShown = !state.toolbarPinned && !state.toolbarVisible;
     const vertical = state.mode === 'vertical';
@@ -815,7 +912,7 @@
     const safeAreaTop = 'var(--safe-area-top, env(safe-area-inset-top, 0px))';
     const safeAreaBottom = 'var(--safe-area-bottom, env(safe-area-inset-bottom, 0px))';
     const mobilePwaTopOffset = 'var(--mobile-pwa-top-offset, 0px)';
-    const readerChromeHeight = toolbarShown ? '36px' : '32px';
+    const readerChromeHeight = toolbarShown ? 'var(--reader-toolbar-h)' : '32px';
     const viewerTopInset = 'calc(' + safeAreaTop + ' + ' + mobilePwaTopOffset + ' + ' + readerChromeHeight + ')';
     const viewerBottomInset = 'calc(16px + ' + safeAreaBottom + ')';
     const viewerOverflow = vertical || state.zoom > 100 ? 'auto' : 'hidden';
@@ -828,37 +925,39 @@
       'background:var(--reader-chrome-bg)', 'border:1px solid var(--reader-toolbar-border)',
       'box-shadow:0 12px 30px rgba(0,0,0,0.35)',
       'backdrop-filter:blur(12px)',
-      'opacity:' + (state.zoomDimmed ? 0.36 : 0.8),
-      'transition:opacity 200ms ease',
+      'opacity:' + (state.zoomDimmed ? 0 : 0.8),
+      'visibility:' + (state.zoomDimmed ? 'hidden' : 'visible'),
+      'transition:opacity 200ms ease, visibility 200ms ease',
     ].join(';');
 
-    const btn = (action, extra, label) =>
-      `<button data-action="${action}" style="background:${extra};color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">${label}</button>`;
+    const icon = (name) => `<svg class="ic" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+    const btn = (action, kind, label, aria) =>
+      `<button type="button" data-action="${action}" class="rb rb-${kind}"${aria ? ` aria-label="${aria}" title="${aria}"` : ''}>${label}</button>`;
 
     app.innerHTML = `
       <div style="display:flex;flex-direction:column;height:100vh;background:#000;overflow:hidden">
-        <div id="toolbar" style="position:fixed;top:calc(${safeAreaTop});left:0;right:0;height:${toolbarShown ? '36px' : '0'};opacity:${toolbarShown ? '1' : '0'};overflow:hidden;z-index:19;transition:height 160ms ease, opacity 200ms ease;background:var(--reader-toolbar-bg);border-bottom:${toolbarShown ? '1px solid var(--reader-toolbar-border)' : 'none'};display:flex;align-items:center;padding:${toolbarShown ? '0 8px' : '0'};gap:8px;font-size:12px;pointer-events:${toolbarShown ? 'auto' : 'none'};backdrop-filter:blur(12px);">
-          ${toolbarShown ? `<a href="${COMIC.backUrl}" style="background:var(--reader-button-secondary-bg);color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;text-decoration:none;display:inline-block;flex-shrink:0;">← Back</a>` : ''}
-          ${toolbarShown ? `<div class="toolbar-title" style="flex:1;min-width:40px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${COMIC.title}</div>` : ''}
+        <div id="toolbar" style="position:fixed;top:calc(${safeAreaTop});left:0;right:0;height:${toolbarShown ? 'var(--reader-toolbar-h)' : '0'};opacity:${toolbarShown ? '1' : '0'};overflow:hidden;z-index:19;transition:height 160ms ease, opacity 200ms ease;background:var(--reader-toolbar-bg);border-bottom:${toolbarShown ? '1px solid var(--reader-toolbar-border)' : 'none'};display:flex;align-items:center;padding:${toolbarShown ? '0 8px' : '0'};gap:8px;font-size:12px;pointer-events:${toolbarShown ? 'auto' : 'none'};backdrop-filter:blur(12px);">
+          ${toolbarShown ? `<a href="${COMIC.backUrl}" class="rb rb-secondary toolbar-back" aria-label="Back to library">${icon('back')}<span>Back</span></a>` : ''}
+          ${toolbarShown ? `<div class="toolbar-title" style="flex:1;min-width:40px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${COMIC.titleHtml}</div>` : ''}
           ${toolbarShown ? `<input id="page-range" type="range" min="0" max="${lastPage}" step="1" value="${state.page}" aria-label="Page progress">` : ''}
-          ${toolbarShown ? btn('prev', 'var(--reader-button-secondary-bg)', '◀') : ''}
+          ${toolbarShown ? btn('prev', 'secondary', icon('prev'), 'Page left') : ''}
           ${toolbarShown ? `<label class="page-label"><input id="page-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="Current page" value="${pageInputDisplay()}"><span id="page-total"> / ${COMIC.totalDisplayPages}</span></label>` : ''}
-          ${toolbarShown ? btn('next', 'var(--reader-button-secondary-bg)', '▶') : ''}
-          ${toolbarShown ? btn('spread', 'var(--reader-button-bg)', modeLabel()) : ''}
-          ${toolbarShown ? btn('fit', 'var(--reader-button-bg)', state.zoom > 100 ? 'Fit Width' : 'Fit Screen') : ''}
-          ${toolbarShown ? btn('menu', 'var(--reader-button-secondary-bg)', '⋯') : ''}
-          ${toolbarShown ? `<button data-action="pin" style="background:${state.toolbarPinned ? 'var(--reader-button-active-bg)' : 'var(--reader-button-secondary-bg)'};color:var(--reader-button-text);border:none;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;min-width:28px;">${state.toolbarPinned ? '📌' : '📍'}</button>` : ''}
+          ${toolbarShown ? btn('next', 'secondary', icon('next'), 'Page right') : ''}
+          ${toolbarShown ? btn('spread', 'primary', modeLabel()) : ''}
+          ${toolbarShown ? btn('fit', 'primary', state.zoom > 100 ? 'Fit Width' : 'Fit Screen') : ''}
+          ${toolbarShown ? btn('menu', 'secondary', icon('more'), 'Reader settings') : ''}
+          ${toolbarShown ? btn('pin', state.toolbarPinned ? 'active' : 'secondary', icon('pin'), state.toolbarPinned ? 'Unpin toolbar' : 'Pin toolbar') : ''}
         </div>
 
         ${toolbarToggleShown ? `<div id="page-range-wrap"><input id="page-range" type="range" min="0" max="${lastPage}" step="1" value="${state.page}" aria-label="Page progress"></div>` : ''}
 
-        <div id="viewer" style="position:relative;flex:1;overflow:${viewerOverflow};background:#000;display:flex;flex-direction:${vertical ? 'column' : 'row'};align-items:${viewerAlign};justify-content:${vertical ? 'flex-start' : 'center'};cursor:pointer;min-height:0;padding:${viewerTopInset} 0 ${viewerBottomInset};">
+        <div id="viewer" style="position:relative;flex:1;overflow:${viewerOverflow};background:#000;display:flex;flex-direction:${vertical ? 'column' : 'row'};align-items:${viewerAlign};justify-content:flex-start;cursor:pointer;min-height:0;padding:${viewerTopInset} 0 ${viewerBottomInset};">
           <div id="side-arrow-left" style="position:absolute;left:16px;top:50%;transform:translateY(-50%);pointer-events:none;z-index:8;color:rgba(255,255,255,0.42);opacity:${sideArrowOpacity};transition:opacity 200ms ease;text-shadow:0 10px 30px rgba(0,0,0,0.72);font-size:min(14vw,88px);font-weight:800;line-height:1;">&lt;</div>
           <div id="side-arrow-right" style="position:absolute;right:16px;top:50%;transform:translateY(-50%);pointer-events:none;z-index:8;color:rgba(255,255,255,0.42);opacity:${sideArrowOpacity};transition:opacity 200ms ease;text-shadow:0 10px 30px rgba(0,0,0,0.72);font-size:min(14vw,88px);font-weight:800;line-height:1;">&gt;</div>
           ${pageStageHtml()}
         </div>
 
-        <div id="page-overlay" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:9;opacity:${state.pageOverlayVisible ? 1 : 0};transition:opacity 500ms ease, background 200ms ease;background:${state.isLoadingPage ? 'radial-gradient(circle, color-mix(in srgb, var(--reader-toolbar-bg) 36%, transparent) 0%, rgba(0,0,0,0) 58%)' : 'transparent'};color:rgba(255,255,255,0.68);text-shadow:0 10px 30px rgba(0,0,0,0.7);font-size:${Math.max(128, Math.min(Math.min(window.innerWidth * 0.35, window.innerHeight * 0.45), 360))}px;font-weight:800;letter-spacing:-0.05em;">${state.isLoadingPage ? '<div id="loading-ring" class="loading-ring" role="status" aria-label="Loading page"></div>' : (state.showPageOverlay ? state.pageOverlay : '')}</div>
+        <div id="page-overlay" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:9;opacity:${state.pageOverlayVisible ? 1 : 0};transition:opacity 500ms ease;color:rgba(255,255,255,0.68);text-shadow:0 10px 30px rgba(0,0,0,0.7);font-size:${Math.max(128, Math.min(Math.min(window.innerWidth * 0.35, window.innerHeight * 0.45), 360))}px;font-weight:800;letter-spacing:-0.05em;">${state.isLoadingPage ? '<div id="loading-ring" class="loading-ring" role="status" aria-label="Loading page"></div>' : (state.showPageOverlay ? state.pageOverlay : '')}</div>
 
         <div id="zoom-controls" style="${zoomControlStyle}">
           <button id="zoom-in" style="width:30px;height:30px;padding:0;border-radius:999px;background:var(--reader-button-secondary-bg);color:var(--reader-button-text);border:none;cursor:pointer;font-size:16px;line-height:1;">+</button>
@@ -868,10 +967,21 @@
         </div>
 
         ${toolbarToggleShown ? `<button id="toolbar-toggle" style="position:fixed;top:calc(${safeAreaTop} + ${mobilePwaTopOffset});left:50%;transform:translateX(-50%);min-width:112px;height:32px;padding:0 18px 8px;border:none;border-radius:0 0 14px 14px;border-bottom:1px solid var(--reader-toolbar-border);border-left:1px solid var(--reader-toolbar-border);border-right:1px solid var(--reader-toolbar-border);background:var(--reader-chrome-bg-soft);color:var(--reader-text-dim);z-index:20;font-size:11px;font-weight:500;letter-spacing:0.04em;line-height:1;opacity:${state.zoomDimmed ? 0.36 : 0.8};backdrop-filter:blur(12px);">▼ menu</button>` : ''}
+        ${state.loadFailed ? `<div id="load-error" role="alert"><p>${state.page === 0 ? 'The cover' : 'Page ' + state.page} didn’t load.</p><button type="button" class="rb rb-primary" id="load-retry">Try again</button></div>` : ''}
         ${menuHtml()}
       </div>`;
 
     viewerRef = document.getElementById('viewer');
+    if (heldStage) {
+      heldStage.className = '';
+      document.getElementById('page-stage').replaceWith(heldStage);
+    }
+    if (holdScroll) {
+      viewerRef.scrollTop = holdScroll.top;
+      viewerRef.scrollLeft = holdScroll.left;
+    } else if (newPage && state.rtl) {
+      viewerRef.scrollLeft = viewerRef.scrollWidth;
+    }
     toolbarRef = document.getElementById('toolbar');
     zoomControlsRef = document.getElementById('zoom-controls');
     sideArrowLeftRef = document.getElementById('side-arrow-left');
@@ -917,6 +1027,9 @@
       viewerRef.onscroll = vertical ? onVerticalScroll : null;
     }
 
+    const retryBtn = document.getElementById('load-retry');
+    if (retryBtn) retryBtn.onclick = () => showPage(state.page);
+
     if (toolbar) {
       const prevBtn = toolbar.querySelector('[data-action="prev"]');
       const nextBtn = toolbar.querySelector('[data-action="next"]');
@@ -936,6 +1049,8 @@
       const overlayBtn = readerMenu.querySelector('[data-pref="overlay"]');
       const animBtn = readerMenu.querySelector('[data-pref="anim"]');
       const rtlBtn = readerMenu.querySelector('[data-pref="rtl"]');
+      const fitPref = readerMenu.querySelector('[data-pref="fit"]');
+      if (fitPref) fitPref.onclick = () => setZoom(state.zoom > 100 ? 100 : 130);
       if (overlayBtn) overlayBtn.onclick = toggleOverlayPref;
       if (animBtn) animBtn.onclick = toggleAnimPref;
       if (rtlBtn) rtlBtn.onclick = toggleRtlPref;
@@ -1067,9 +1182,21 @@
     lastPointerPosition = nextPosition;
     revealZoomControls(1200);
   }, { passive: true });
-  window.addEventListener('touchstart', () => {
+  window.addEventListener('touchstart', (event) => {
     pointerRevealAnchor = null;
-    revealZoomControls(1200);
+    // Taps at the sides turn the page, so only the middle brings up the zoom
+    // control. It ignores the tap that revealed it.
+    const touch = event.touches[0];
+    const x = touch ? touch.clientX / window.innerWidth : 0.5;
+    const onControls = zoomControlsRef && zoomControlsRef.contains(event.target);
+    if (!onControls && state.mode !== 'vertical' && (x < 0.3 || x > 0.7)) return;
+    if (state.zoomDimmed && zoomControlsRef) {
+      const controls = zoomControlsRef;
+      controls.style.pointerEvents = 'none';
+      clearTimeout(zoomTouchTimer);
+      zoomTouchTimer = setTimeout(() => { controls.style.pointerEvents = ''; }, 350);
+    }
+    revealZoomControls(onControls ? 2500 : 1800);
   }, { passive: true });
 
   window.addEventListener('resize', render);
